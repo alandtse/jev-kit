@@ -191,6 +191,27 @@ _WIN_BROWSE_CMD_RE = re.compile(
     r'^((?:[^"]|"[^"]*")*")([^"]*?' + _WIN_BROWSE_TAIL_PARSED + r')(")$')
 
 
+# The Git Bash form wraps the interpreter in a function that skips a missing
+# launcher: f(){ if [ -f "$1" ]; then "<py>" "$1"; fi; }; f "<launcher>"
+# A prefix is seen in two spellings: parsed (`"`), and raw JSON text (`\"`).
+_GUARD_HEAD = 'f(){ if [ -f "$1" ]; then '
+
+
+def _guard_parts(quote):
+    head = 'f(){ if [ -f %s$1%s ]; then ' % (quote, quote)
+    tail = ' %s$1%s; fi; }; f %s' % (quote, quote, quote)
+    return head, tail
+
+
+def _unwrap(prefix):
+    """The plain interpreter prefix (`"<py>" "`) of a prefix in any shape."""
+    for quote in ('"', '\\"'):
+        head, tail = _guard_parts(quote)
+        if prefix.startswith(head) and prefix.endswith(tail):
+            return prefix[len(head):-len(tail)] + " " + quote
+    return prefix[2:] if prefix.startswith("& ") else prefix
+
+
 def _shaped(prefix, command=None):
     """A Windows command prefix in the shell shape this install wants.
 
@@ -204,9 +225,15 @@ def _shaped(prefix, command=None):
     guard's by default). POSIX prefixes are returned untouched."""
     if not QUOTED:
         return prefix
-    want = NEW_HOOK_COMMAND if command is None else command
-    bare = prefix[2:] if prefix.startswith("& ") else prefix
-    return "& " + bare if (want or "").lstrip().startswith("& ") else bare
+    want = (NEW_HOOK_COMMAND if command is None else command).lstrip()
+    bare = _unwrap(prefix)
+    if want.startswith("& "):
+        return "& " + bare
+    if want.startswith(_GUARD_HEAD):
+        quote = '\\"' if bare.endswith('\\"') else '"'
+        head, tail = _guard_parts(quote)
+        return head + bare[: -len(quote) - 1] + tail
+    return bare
 
 
 def _shape_ok(prefix, command=None):
