@@ -43,6 +43,7 @@ Nothing here ever needs Administrator, writes outside the user's profile, or
 touches the registry, a service, or PATH.
 """
 import datetime
+import glob
 import json
 import os
 import shutil
@@ -203,6 +204,71 @@ def resolve_current(env=None):
 
 
 # --- the Python interpreter to put in the hook command ------------------------
+
+def _write_probe(directory, name):
+    """Create the probe file, for tests to replace."""
+    with open(os.path.join(directory, name), "w") as f:
+        f.write("probe")
+
+
+def redirected_appdata_store(env=None):
+    """The package store that captures writes under %LOCALAPPDATA%, or None.
+
+    A process started by a packaged (MSIX) app, Claude Desktop among them, has
+    its AppData writes redirected into the app's package store, under Packages
+    in %LOCALAPPDATA%. It still reads them back at the normal path, so nothing
+    looks wrong from inside; every other process sees no such file.
+    GetCurrentPackageFullName reports no identity for these children, so the
+    only reliable test is to write a file and see where it landed. Never
+    raises."""
+    env = os.environ if env is None else env
+    local = env.get("LOCALAPPDATA")
+    if not local or not os.path.isdir(local):
+        return None
+    name = ".jevkit-redirect-probe-%d" % os.getpid()
+    try:
+        _write_probe(local, name)
+    except Exception:
+        return None
+    try:
+        for store in glob.glob(os.path.join(local, "Packages", "*", "LocalCache", "Local")):
+            if os.path.exists(os.path.join(store, name)):
+                return store
+        return None
+    finally:
+        for where in [local] + glob.glob(os.path.join(local, "Packages", "*", "LocalCache", "Local")):
+            try:
+                os.remove(os.path.join(where, name))
+            except OSError:
+                pass
+
+
+def appdata_dirs_in_use(env=None):
+    """The airlock directories that resolve under %APPDATA% or %LOCALAPPDATA%."""
+    env = os.environ if env is None else env
+    roots = [os.path.normcase(os.path.normpath(env[v])) for v in ("APPDATA", "LOCALAPPDATA") if env.get(v)]
+    found = []
+    for label, path in (("install", paths.install_home()), ("config", paths.config_dir()),
+                        ("state", paths.state_dir()), ("key", paths.kit_config_dir())):
+        norm = os.path.normcase(os.path.normpath(str(path)))
+        if any(norm == r or norm.startswith(r + os.sep) for r in roots):
+            found.append((label, str(path)))
+    return found
+
+
+REDIRECT_ADVICE = (
+    "Writes under AppData are being redirected into the package store:\n"
+    "  %s\n"
+    "  This shell was started by a packaged app (Claude Desktop). Files installed\n"
+    "  under %%APPDATA%% and %%LOCALAPPDATA%% show up here but are invisible to every\n"
+    "  other process, so the hook fails in a terminal or CLI session. Install\n"
+    "  outside AppData instead: set AIRLOCK_HOME, AIRLOCK_CONFIG_DIR,\n"
+    "  AIRLOCK_STATE_DIR and JEVKIT_CONFIG_DIR to folders under your profile\n"
+    "  (for example %%USERPROFILE%%\\.airlock, with config, state and kit folders\n"
+    "  inside it) before running this installer, and put the same four variables\n"
+    "  in the \"env\" block of settings.json so the hook finds them at run time."
+)
+
 
 def find_python(env=None):
     """An ABSOLUTE interpreter path for the hook command.
